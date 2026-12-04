@@ -1,0 +1,17 @@
+# Keil build outputs and local debug settings
+/MDK-ARM/F103_FOC/
+/MDK-ARM/*.lst
+/MDK-ARM/*.uvguix.*
+/MDK-ARM/*.uvoptx
+/MDK-ARM/EventRecorderStub.scvd
+.vscode/
+*.log
+*.lock
+*.obj
+*.exe
+*.o
+*.axf
+*.hex
+*.crf
+*.map
+*.dep
