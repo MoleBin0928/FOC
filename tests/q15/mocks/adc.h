@@ -1,0 +1,1 @@
+/* Current.c only needs the ADC data structure declared in Current.h. */
