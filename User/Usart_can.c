@@ -73,9 +73,9 @@ void Usart_Task(void)
     sample[6] = sys.Foc.Q15.Ud;
     sample[7] = sys.Foc.Q15.Uq;
 
-    /* PI积分项 */
-    sample[8] = (sys.D_Pid_Q15.IntegrateQ15 >> 15);
-    sample[9] = (sys.Q_Pid_Q15.IntegrateQ15 >> 15);
+    /* 参数辨识结果与状态 */
+    data[8] = sys.Identify.Rs;
+    sample[9] = sys.Identify.Step;
 
     /* 三相电流 */
     sample[10] = sys.Adc.Iu_mA;
@@ -90,7 +90,9 @@ void Usart_Task(void)
     /* 恢复中断状态 */
     __set_PRIMASK(mask);
 
-    for (u8 i = 0; i < 13U; ++i) data[i] = sample[i] * 0.001f;
+    for (u8 i = 0; i < 8U; ++i) data[i] = sample[i] * 0.001f;
+    for (u8 i = 10U; i < 13U; ++i) data[i] = sample[i] * 0.001f;
+    data[9] = (float)sample[9];
     data[14] = (float)sample[14];
     data[15] = (float)sample[15];
 

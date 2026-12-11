@@ -109,24 +109,81 @@ void Motor_System_Run(void)
             }
             break;
 
-        /* 首次使能定位，完成后等待下一次使能。 */
+        /* 首次使能依次完成：电阻辨识 -> 编码器定位 -> 回到待机；均完成后再使能进入运行。 */
         case MOTOR_READY:
-            if (sys.Motor.Enable == 1U && sys.Motor.Error == MOTOR_ERR_NONE)
+            if (sys.Motor.Error != MOTOR_ERR_NONE)
             {
-                if (sys.Encoder.AlignEndFlag == 1U)
+                break;
+            }
+            if (sys.Motor.RsIdentify == 1U)
+            {
+                Motor_Identify_Reset();
+                sys.Motor.State = MOTOR_IDENTIFY;
+                break;
+            }
+            if (sys.Motor.Enable == 1U)
+            {
+                if (sys.Identify.EndFlag != 1U)
                 {
-                    sys.Motor.State = MOTOR_RUN;
+                    Motor_Identify_Reset();
+                    sys.Motor.RsIdentify = 1U;
+                    sys.Motor.State = MOTOR_IDENTIFY;
                     break;
                 }
-                sys.Encoder.AlignCnt = 0U;
-                sys.Encoder.AlignStartMs = HAL_GetTick();
-                sys.Motor.State = MOTOR_ENCODER_CALIB;
+                if (sys.Encoder.AlignEndFlag != 1U)
+                {
+                    sys.Encoder.AlignCnt = 0U;
+                    sys.Encoder.AlignStartMs = HAL_GetTick();
+                    sys.Motor.State = MOTOR_ENCODER_CALIB;
+                    break;
+                }
+                sys.Motor.State = MOTOR_RUN;
+            }
+            break;
+
+        case MOTOR_IDENTIFY:
+            if (sys.Motor.RsIdentify == 0U)
+            {
+                Motor_Identify_Reset();
+                sys.Motor.Enable = 0U;
+                Motor_ClearControl();
+                sys.Motor.State = MOTOR_READY;
+                break;
+            }
+            Motor_Identify();
+            if (sys.Identify.EndFlag == 1U)
+            {
+                sys.Motor.RsIdentify = 0U;
+                Motor_ClearControl();
+                if (sys.Encoder.AlignEndFlag != 1U)
+                {
+                    /* 辨识完成且尚未对齐编码器，自动衔接进入编码器定位 */
+                    sys.Motor.Enable = 1U;
+                    sys.Encoder.AlignCnt = 0U;
+                    sys.Encoder.AlignStartMs = HAL_GetTick();
+                    sys.Motor.State = MOTOR_ENCODER_CALIB;
+                }
+                else
+                {
+                    sys.Motor.Enable = 0U;
+                    sys.Motor.State = MOTOR_READY;
+                }
+            }
+            else if (sys.Identify.ErrFlag == 1U)
+            {
+                sys.Motor.RsIdentify = 0U;
+                sys.Motor.Enable = 0U;
+                Motor_ClearControl();
+                sys.Motor.State = MOTOR_READY;
             }
             break;
 
         case MOTOR_ENCODER_CALIB:
             Encoder_Align(&sys.Encoder);
-            if (sys.Motor.State == MOTOR_READY) Motor_ClearControl();
+            if (sys.Motor.State == MOTOR_READY) 
+            {
+                Motor_ClearControl();
+            }
             break;
 
         case MOTOR_RUN:
@@ -151,6 +208,13 @@ void Motor_System_Run(void)
             break;
 
         case MOTOR_FAULT:
+            if (sys.Motor.State == MOTOR_FAULT)
+                {
+                    CLEAR_BIT(TIM1->BDTR, TIM_BDTR_MOE);
+                    sys.Motor.Enable = 0U;
+                    sys.Motor.RsIdentify = 0U;
+                    Motor_ClearControl();
+                }
             break;
 
         default:
@@ -164,6 +228,7 @@ void Motor_System_Run(void)
     {
         CLEAR_BIT(TIM1->BDTR, TIM_BDTR_MOE);
         sys.Motor.Enable = 0U;
+        sys.Motor.RsIdentify = 0U;
         Motor_ClearControl();
     }
     else if (sys.Motor.State == MOTOR_STOP)

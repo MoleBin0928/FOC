@@ -96,7 +96,7 @@ void Motor_param_Init(void)
 		sys.Motor.Mode   = MOTOR_CURRENT;
 		sys.Motor.Error  = MOTOR_ERR_NONE;
 		sys.Motor.Enable = 0U;
-    
+        sys.Motor.RsIdentify = 0U;
     /* 电流环PID参数初始化 */
 		
 		sys.Foc.IdLPFFactor = 0.1f;

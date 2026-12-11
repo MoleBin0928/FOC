@@ -13,8 +13,8 @@ typedef enum
     MOTOR_READY,
     MOTOR_RUN,
     MOTOR_STOP,
-    MOTOR_FAULT
-
+    MOTOR_FAULT,
+    MOTOR_IDENTIFY 
 } Motor_State;
 
 
@@ -81,7 +81,7 @@ typedef struct
 	float UqRef;             // 用户给定Q轴电压
 	float CurrentPeak;       // 三相电流绝对值最大值
 	float CurrentLimitGain;  // 电流限幅系数 0~1
-
+    u8 RsIdentify;           // 电机识别请求标志
 } Motor_Struct;
 
 

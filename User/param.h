@@ -10,6 +10,7 @@
 #include "pid_drv.h"                                  
 #include "Sensoruse.h"
 #include "Motor_System.h"
+#include "motor_identify.h"
 
 #define PI                      3.14159265358979323846f
 #define Two_PI                  (2.0f * PI)
@@ -95,12 +96,13 @@ typedef struct {
 	   Current_Struct  Adc;
 	   FOC_STRUCT			 Foc;
 	   PID_STRUCT			 Speed_Pid;
-	   PID_STRUCT			 Q_Pid;
-	   PID_STRUCT			 D_Pid;	   
-    PID_Q15_STRUCT D_Pid_Q15;
-    PID_Q15_STRUCT Q_Pid_Q15;
-	   PID_STRUCT			 POS_Pid;	
+	   PID_STRUCT			    Q_Pid;
+	   PID_STRUCT			    D_Pid;	   
+     PID_Q15_STRUCT     D_Pid_Q15;
+     PID_Q15_STRUCT     Q_Pid_Q15;
+	   PID_STRUCT			    POS_Pid;	
 	   Speed_PLL_Struct	     Speed_PLL;
+	   Identify_Struct    Identify;
 			         } System;
 
 extern System sys;
