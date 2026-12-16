@@ -82,6 +82,12 @@ typedef struct
 	float CurrentPeak;       // 三相电流绝对值最大值
 	float CurrentLimitGain;  // 电流限幅系数 0~1
     u8 RsIdentify;           // 电机识别请求标志
+
+    /* 电机本体参数（初始化填入默认值，离线辨识完成后自动更新 Rs/Ls） */
+    u8    PolePairs;         // 极对数
+    float Rs;                // 相电阻 Ω
+    float Ls;                // 相电感 H
+    float Flux;              // 永磁体磁链 Wb
 } Motor_Struct;
 
 

@@ -14,10 +14,37 @@ static struct
     FOC_STRUCT Foc;
     PID_Q15_STRUCT D_Pid_Q15, Q_Pid_Q15;
     struct { u16 ElecRaw; } Encoder;
+    struct { u16 SpeedCnt; } Motor;
+    struct { float MechanicalSpeed; } Speed_PLL;
+    PID_STRUCT Speed_Pid;
+    float Speed_Ramp;
 } sys;
+#define SPEED_DIV 4U
+static void Speed_Calc_PLL(void *encoder, void *pll) { (void)encoder; (void)pll; }
+static float Speed_Ramp_Calc(float *target) { return *target; }
 static float AnglePu;
 static void Electrical_Angle_Generator(void) { }
 #include "../../User/Sensoruse.c"
+
+static void test_current_filter(void)
+{
+    s32 pos = 0, neg = 0;
+    int i, level;
+    for (level = 0; level <= 45; ++level)
+    {
+        for (i = 0; i < 100; ++i)
+        {
+            s32 a = Current_Filter_Q15(level, &pos);
+            s32 b = Current_Filter_Q15(-level, &neg);
+            assert(a == -b && pos == -neg);
+            if (i == 99) assert(a == level);
+        }
+    }
+    for (i = 0; i < 100; ++i) Current_Filter_Q15(-1, &pos);
+    assert(Current_Filter_Q15(-1, &pos) == -1);
+    for (i = 0; i < 100; ++i) Current_Filter_Q15(0, &pos);
+    assert(Current_Filter_Q15(0, &pos) == 0);
+}
 
 static void test_pi(void)
 {
@@ -175,6 +202,7 @@ static void test_current_loop(void)
 int main(void)
 {
     test_pi();
+    test_current_filter();
     test_sampling();
     test_transforms();
     test_svpwm();

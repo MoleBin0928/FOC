@@ -1,6 +1,7 @@
 #ifndef __PARAM_H
 #define __PARAM_H
 #include "Encoder.h"
+#include "speed.h"
 #include "Current.h"
 #include "foc_drv.h"
 #include "adc.h"
@@ -56,7 +57,7 @@
 #define MOTOR_LS 								0.00085f // 相电感，H
 
 /* 电流环PI参数 */
-#define CURRENT_BW    100.0f                       // 电流环带宽 Hz
+#define CURRENT_BW    300.0f                       // 电流环带宽 Hz
 #define CURRENT_WC    (6.2831853f * CURRENT_BW)     // 角频率 rad/s
 
 #define CURRENT_KP    (MOTOR_LS * CURRENT_WC)       // 比例系数
@@ -103,13 +104,16 @@ typedef struct {
 	   PID_STRUCT			    POS_Pid;	
 	   Speed_PLL_Struct	     Speed_PLL;
 	   Identify_Struct    Identify;
-			         } System;
+	 Speed_Ramp_Struct    Speed_Ramp;    
+	
+	} System;
 
 extern System sys;
 								
 void Motor_Init(void);
 void Motor_Task(void);
 void Motor_param_Init(void);
+void Motor_CurrentPid_Update(float rs, float ls);
 
 
 #endif

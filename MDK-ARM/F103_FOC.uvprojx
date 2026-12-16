@@ -679,6 +679,16 @@
               <FileType>1</FileType>
               <FilePath>..\User\motor_identify.c</FilePath>
             </File>
+            <File>
+              <FileName>speed.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\speed.c</FilePath>
+            </File>
+            <File>
+              <FileName>speed.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\User\speed.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

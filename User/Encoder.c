@@ -81,6 +81,15 @@ void Encoder_Read(Encoder_Struct *p)
 {
     u32 elec_raw;
 
+    /* 兜底收割：硬件 DMA 已完成但中断尚未进入时，直接拉高 CS 取数据 */
+    if (p->DmaReady == 0U && (DMA1->ISR & DMA_ISR_TCIF2) != 0U)
+    {
+        DMA1->IFCR = DMA_IFCR_CTCIF2;
+        GPIOA->BSRR = GPIO_PIN_4;
+        p->DmaReady = 1U;
+        p->DmaBusy = 0U;
+    }
+
     /* 判断上一帧是否接收完成 */
     if (p->DmaReady == 1U)
     {
@@ -347,88 +356,6 @@ void Encoder_Align(Encoder_Struct *p)
     IPark_Transform(&sys.Foc);
     Calculate_SVPWM(&sys.Foc);
 }
-void Speed_Calculate(Encoder_Struct *p, Speed_Struct *s)
-{
- /* 首次采样初始化 */
-    if (s->InitFlag == 0U)
-    {
-        s->RawAngleLast = p->RawAngle;
-        s->InitFlag = 1U;
-        return;
-    }
-
-    /* 计算编码器位置变化量 */
-    s->RawAngleChange = (s32)p->RawAngle - (s32)s->RawAngleLast;
-        /* 编码器跨零处理 */
-    if (s->RawAngleChange > (s32)(ENCODER_MAX / 2U))
-    {
-        s->RawAngleChange -= (s32)ENCODER_MAX;
-    }
-    else if (s->RawAngleChange < -(s32)(ENCODER_MAX / 2U))
-    {
-        s->RawAngleChange += (s32)ENCODER_MAX;
-    }
-
-    /* 更新上次编码器位置 */
-    s->RawAngleLast = p->RawAngle;
-
-    /* 计算机械转速 */
-    s->MechanicalSpeed = s->RawAngleChange * SPEED_FACTOR;
-
-    /* 计算电角转速 */
-    s->ElectricalSpeed = s->MechanicalSpeed * Pole_Pairs;
-}
-
-void Speed_Calc_PLL(Encoder_Struct *p, Speed_PLL_Struct *s)
-{
-        /* PLL首次初始化 */
-    if (s->InitFlag == 0U)
-    {
-        s->PosEst = s->PosFbk;
-        s->PosErr = 0.0f;
-        s->SpeedEst = 0.0f;
-
-        s->MechanicalSpeed = 0.0f;
-        s->ElectricalSpeed = 0.0f;
-
-        s->InitFlag = 1U;
-        return;
-    }
-    /* PLL位置预测 */
-    s->PosEst = s->PosEst + s->SpeedEst * s->Ts;
-    /* 计算位置跟踪误差 */
-    s->PosErr = s->PosFbk - s->PosEst;
-    /* 位置误差跨零处理 */
-    if (s->PosErr > 0.5f)
-    {
-        s->PosErr -= 1.0f;
-    }
-    else if (s->PosErr < -0.5f)
-    {
-        s->PosErr += 1.0f;
-    }
-    /* 比例修正估算位置 */
-    s->PosEst += s->Kp * s->PosErr * s->Ts;
-    /* 积分修正估算速度 */
-    s->SpeedEst += s->Ki * s->PosErr * s->Ts;
-
-    /* 估算位置回绕处理 */
-    if (s->PosEst >= 1.0f)
-    {
-        s->PosEst -= 1.0f;
-    }
-    else if (s->PosEst < 0.0f)
-    {
-        s->PosEst += 1.0f;
-    }
-
-    /* 机械转速 RPM */
-    s->MechanicalSpeed = s->SpeedEst * 60.0f;
-
-    /* 电角转速 eRPM */
-    s->ElectricalSpeed = s->MechanicalSpeed * Pole_Pairs;
-}
-
 /* SPI DMA收发完成回调 */
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 {

@@ -19,9 +19,9 @@ typedef enum
 
 typedef struct
 {
-    Identify_Step Step;
-    u8    EndFlag;
-    u8    ErrFlag;
+    volatile Identify_Step Step;
+    volatile u8    EndFlag;
+    volatile u8    ErrFlag;
 
     u16   WaitCnt;       // 连续稳定等待和采样计数
     u32   TotalCnt;      // 本次辨识总计数，用于超时和升压分频
@@ -35,7 +35,8 @@ typedef struct
     s32   LsUamp_mV;     // 注入正弦电压幅值 mV
     int64_t LsSinSum;    // 正交解调正弦累加
     int64_t LsCosSum;    // 正交解调余弦累加
-    float LsIamp_mA;     // 解调出的基波电流幅值 mA
+    s32   LsSqSum[4];    // 5 kHz 方波四相位电流累加
+    float LsIamp_mA;     // 解调电流幅值或方波单拍电流变化量 mA
 
     float Rs;            // 相电阻 Ω
     float Ls;            // 相电感 H
@@ -44,6 +45,7 @@ typedef struct
 
 void Motor_Identify_Reset(void);
 void Motor_Identify(void);
+void Motor_Identify_Task(void);
 
 #endif
 

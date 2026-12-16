@@ -10,7 +10,7 @@
 
 void Current_Open_Loop(void);
 void Current_Close_Loop(void);
-
+void Speed_Closed_Loop(void);
 
 
 

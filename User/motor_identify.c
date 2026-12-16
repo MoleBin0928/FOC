@@ -11,12 +11,17 @@
 
 #define RS_RAMP_TICKS         20U     // 20 kHz 下，每 1 ms 调压一次
 
-/* 电感辨识：20 kHz 下 10 点一周期 = 2 kHz 正弦注入 */
+/* 电感辨识方法选择：1 = 2 kHz 正弦注入正交解调，0 = 5 kHz 方波注入（每 2 拍翻转） */
+#define LS_IDENTIFY_METHOD    0
+
+#define LS_UAMP_MAX_MV        1500    // 注入交流电压幅值上限 1.5 V
+
+#if LS_IDENTIFY_METHOD
+/* 正弦注入：20 kHz 下 10 点一周期 = 2 kHz */
 #define LS_FREQ_HZ            2000.0f
 #define LS_PERIOD_TICKS       10U
 #define LS_SETTLE_TICKS       2000U   // 等待 100 ms（200 个周期）进入稳态
 #define LS_SAMPLE_TICKS       2000U   // 采集 100 ms（200 个整周期）做正交解调
-#define LS_UAMP_MAX_MV        1500    // 注入正弦电压幅值上限 1.5 V
 #define LS_ZOH_ATTEN          0.9836316f  // sinc(2000 / 20000)，补偿 PWM 零阶保持幅值衰减
 
 static const s16 LsSinQ15[LS_PERIOD_TICKS] =
@@ -28,6 +33,12 @@ static const s16 LsCosQ15[LS_PERIOD_TICKS] =
 {
     32767, 26509, 10126, -10126, -26509, -32767, -26509, -10126, 10126, 26509
 };
+#else
+/* 方波注入：20 kHz 下每 2 拍翻转 = 5 kHz 方波 (+U, +U, -U, -U) */
+#define LS_SQ_PERIOD_TICKS    4U
+#define LS_SQ_SETTLE_TICKS    1000U   // 等待 50 ms（250 个整周期）进入稳态
+#define LS_SQ_SAMPLE_TICKS    2000U   // 采集 100 ms（500 个整周期，每相位 500 拍）
+#endif
 
 void Motor_Identify_Reset(void)
 {
@@ -44,6 +55,10 @@ void Motor_Identify_Reset(void)
     sys.Identify.LsUamp_mV  = 0;
     sys.Identify.LsSinSum   = 0;
     sys.Identify.LsCosSum   = 0;
+    sys.Identify.LsSqSum[0] = 0;
+    sys.Identify.LsSqSum[1] = 0;
+    sys.Identify.LsSqSum[2] = 0;
+    sys.Identify.LsSqSum[3] = 0;
     sys.Identify.LsIamp_mA  = 0.0f;
     sys.Identify.Rs         = 0.0f;
     sys.Identify.Ls         = 0.0f;
@@ -55,9 +70,8 @@ void Motor_Identify_Reset(void)
 static void Identify_Fail(void)
 {
     sys.Identify.Ud_mV = 0;
-    sys.Identify.ErrFlag = 1U;
     sys.Identify.Step = RS_ERROR;
-
+    sys.Identify.ErrFlag = 1U;
 }
 void Motor_Identify(void)
 {
@@ -204,6 +218,7 @@ void Motor_Identify(void)
 			break;
 		}
 
+#if LS_IDENTIFY_METHOD
         /* 5. 在直流偏置 U2_mV 上叠加 2 kHz 正弦电压，等待稳态 */
         case LS_SETTLE:
         {
@@ -252,40 +267,58 @@ void Motor_Identify(void)
             }
             break;
         }
-
-        /* 7. 由正交解调幅值计算阻抗 |Z| 与相电感 Ls */
-        case LS_CALC:
+#else
+        /* 5. 在直流偏置 U2_mV 上施加 5 kHz 方波 (+U, +U, -U, -U)，等待稳态
+         *    TIM1 中心对齐模式下 UEV 在波谷、ADC 在波峰采样，采样滞后写 CCR 半拍，
+         *    每极性保持 2 拍可保证相内两次采样之间是完整一拍纯恒压，无切换沿抵消。 */
+        case LS_SETTLE:
         {
-            const float scale = 2.0f / (32768.0f * (float)LS_SAMPLE_TICKS);
-            float iSin = (float)sys.Identify.LsSinSum * scale;
-            float iCos = (float)sys.Identify.LsCosSum * scale;
-            float iAmp = sqrtf(iSin * iSin + iCos * iCos);
-            float zOhm;
-            float xl2;
+            u8 phase = (u8)(sys.Identify.WaitCnt & 3U);
 
-            sys.Identify.Ud_mV = 0;
-            sys.Identify.LsIamp_mA = iAmp;
+            if (phase < 2U)
+                sys.Identify.Ud_mV = sys.Identify.U2_mV + sys.Identify.LsUamp_mV;
+            else
+                sys.Identify.Ud_mV = sys.Identify.U2_mV - sys.Identify.LsUamp_mV;
 
-            if (iAmp < 10.0f)
+            sys.Identify.WaitCnt++;
+            if (sys.Identify.WaitCnt >= LS_SQ_SETTLE_TICKS)
             {
-                Identify_Fail();
-                break;
+                sys.Identify.WaitCnt = 0U;
+                sys.Identify.LsSqSum[0] = 0;
+                sys.Identify.LsSqSum[1] = 0;
+                sys.Identify.LsSqSum[2] = 0;
+                sys.Identify.LsSqSum[3] = 0;
+                sys.Identify.Step = LS_SAMPLE;
             }
-
-            zOhm = ((float)sys.Identify.LsUamp_mV * LS_ZOH_ATTEN) / iAmp;
-            xl2 = zOhm * zOhm - sys.Identify.Rs * sys.Identify.Rs;
-            if (xl2 <= 0.0f)
-            {
-                Identify_Fail();
-                break;
-            }
-
-            sys.Identify.Ls = sqrtf(xl2) / (Two_PI * LS_FREQ_HZ);
-            sys.Identify.EndFlag = 1U;
-            sys.Identify.Step = RS_DONE;
             break;
         }
 
+        /* 6. 按 4 相位分别累加 U 相电流（各 500 拍）：
+         *    phase 1 = +U 0.5Ts，phase 2 = +U 1.5Ts（完整 +U 间隔 Ts）
+         *    phase 3 = -U 0.5Ts，phase 0 = -U 1.5Ts（完整 -U 间隔 Ts） */
+        case LS_SAMPLE:
+        {
+            u8 phase = (u8)(sys.Identify.WaitCnt & 3U);
+
+            sys.Identify.LsSqSum[phase] += sys.Adc.Iu_mA;
+
+            if (phase < 2U)
+                sys.Identify.Ud_mV = sys.Identify.U2_mV + sys.Identify.LsUamp_mV;
+            else
+                sys.Identify.Ud_mV = sys.Identify.U2_mV - sys.Identify.LsUamp_mV;
+
+            sys.Identify.WaitCnt++;
+            if (sys.Identify.WaitCnt >= LS_SQ_SAMPLE_TICKS)
+            {
+                sys.Identify.Ud_mV = 0;
+                sys.Identify.Step = LS_CALC;
+            }
+            break;
+        }
+#endif
+
+        /* LS_CALC 移至主循环 Motor_Identify_Task() 执行，避免在 20 kHz 中断内做 logf/sqrtf */
+        case LS_CALC:
 		case RS_DONE:
 		case RS_ERROR:
 			sys.Identify.Ud_mV = 0;
@@ -303,472 +336,86 @@ void Motor_Identify(void)
     IPark_Transform_Q15(&sys.Foc);
     Calculate_SVPWM_Q15(&sys.Foc);
 }
-//void Motor_Identify(void)
-//{
-//    float current;
-//    float deltaI;
-//    float deltaU;
-//    float targetVoltage;
-//    s32 delta;
 
-//    /* 实际相电流绝对值
-//       电角度为0时，Id约等于Iu */
-//    current = fabsf(sys.Adc.IuReal);
-
-//    sys.Foc.Uq = 0.0f;
-
-//    switch (sys.Identify.State)
-//    {
-//        /* ================ 1. 电阻识别 ================ */
-//        case RESISTANCE_IDENTIFICATION:
-//        {
-//            sys.Foc.SinVal = 0.0f;
-//            sys.Foc.CosVal = 1.0f;
-
-//            switch (sys.Identify.Flag)
-//            {
-//                case 0:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-
-//                    sys.Identify.Count = 0;
-//                    sys.Identify.WaitTim = 0;
-//                    sys.Identify.CurSum = 0.0f;
-
-//                    sys.Identify.CurAverage[0] = 0.0f;
-//                    sys.Identify.CurAverage[1] = 0.0f;
-
-//                    sys.Identify.VoltageSet[0] = 0.0f;
-//                    sys.Identify.VoltageSet[1] = 0.0f;
-
-//                    sys.Identify.LsSum = 0.0f;
-//                    sys.Identify.EndFlag = 0;
-
-//                    sys.Identify.Flag =
-//                        (sys.Identify.CurMax > 0.0f) ? 1U : 6U;
-//                }
-//                break;
-
-//                /* 第一次电压、电流采集 */
-//                case 1:
-//                {
-//                    if (current >= 0.6f * sys.Identify.CurMax)
-//                    {
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.CurSum = 0.0f;
-//                        sys.Identify.Flag = 2;
-//                    }
-//                    else
-//                    {
-//                        sys.Foc.Ud += 0.0001f;
-//                        sys.Identify.VoltageSet[0] = sys.Foc.Ud;
-//                    }
-//                }
-//                break;
-
-//                /* 第一次稳定等待及电流平均 */
-//                case 2:
-//                {
-//                    sys.Identify.WaitTim++;
-
-//                    if (sys.Identify.WaitTim > 4000U)
-//                    {
-//                        sys.Identify.CurSum += current;
-//                    }
-
-//                    if (sys.Identify.WaitTim >= 4100U)
-//                    {
-//                        sys.Identify.CurAverage[0] =
-//                            sys.Identify.CurSum / 100.0f;
-
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.CurSum = 0.0f;
-//                        sys.Identify.Flag = 3;
-//                    }
-//                }
-//                break;
-
-//                /* 第二次电压、电流采集 */
-//                case 3:
-//                {
-//                    if (current >= sys.Identify.CurMax)
-//                    {
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.CurSum = 0.0f;
-//                        sys.Identify.Flag = 4;
-//                    }
-//                    else
-//                    {
-//                        sys.Foc.Ud += 0.0001f;
-//                        sys.Identify.VoltageSet[1] = sys.Foc.Ud;
-//                    }
-//                }
-//                break;
-
-//                /* 第二次稳定等待及电流平均 */
-//                case 4:
-//                {
-//                    sys.Identify.WaitTim++;
-
-//                    if (sys.Identify.WaitTim > 4000U)
-//                    {
-//                        sys.Identify.CurSum += current;
-//                    }
-
-//                    if (sys.Identify.WaitTim >= 4100U)
-//                    {
-//                        sys.Identify.CurAverage[1] =
-//                            sys.Identify.CurSum / 100.0f;
-
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.CurSum = 0.0f;
-//                        sys.Identify.Flag = 5;
-//                    }
-//                }
-//                break;
-
-//                /* 电阻计算 */
-//                case 5:
-//                {
-//                    deltaI = sys.Identify.CurAverage[1]
-//                           - sys.Identify.CurAverage[0];
-
-//                    deltaU = sys.Identify.VoltageSet[1]
-//                           - sys.Identify.VoltageSet[0];
-
-//                    if (deltaI > 0.000001f && deltaU > 0.0f)
-//                    {
-//                        sys.Identify.Rs = deltaU / deltaI;
-
-//                        sys.Foc.Ud = 0.0f;
-
-//                        sys.Identify.Flag = 0;
-//                        sys.Identify.Count = 0;
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.CurSum = 0.0f;
-//                        sys.Identify.LsSum = 0.0f;
-
-//                        sys.Identify.State =
-//                            INDUCTANCE_IDENTIFICATION;
-//                    }
-//                    else
-//                    {
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.Identify.Flag = 6;
-//                    }
-//                }
-//                break;
-
-//                /* 识别失败，关闭电压 */
-//                case 6:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                }
-//                break;
-
-//                default:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                    sys.Identify.Flag = 6;
-//                }
-//                break;
-//            }
-//        }
-//        break;
-
-
-//        /* ================ 2. 电感识别 ================ */
-//        case INDUCTANCE_IDENTIFICATION:
-//        {
-//            sys.Foc.SinVal = 0.0f;
-//            sys.Foc.CosVal = 1.0f;
-
-//            switch (sys.Identify.Flag)
-//            {
-//                /* 等待电流归零 */
-//                case 0:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-
-//                    if (current <= 0.05f)
-//                    {
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.Flag = 1;
-//                    }
-//                    else if (sys.Identify.WaitTim < 60000U)
-//                    {
-//                        sys.Identify.WaitTim++;
-//                    }
-//                    else
-//                    {
-//                        sys.Identify.Flag = 6;
-//                    }
-//                }
-//                break;
-
-//                /* 施加阶跃电压，测量上升时间 */
-//                case 1:
-//                {
-//                    if (sys.Identify.Rs <= 0.0f ||
-//                        sys.Identify.CurAverage[1] <= 0.0f)
-//                    {
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.Identify.Flag = 6;
-//                        break;
-//                    }
-
-//                    sys.Foc.Ud = sys.Identify.VoltageSet[1];
-
-//                    if (sys.Identify.WaitTim < 60000U)
-//                    {
-//                        sys.Identify.WaitTim++;
-//                    }
-
-//                    /* 达到稳态电流的95% */
-//                    if (current >=
-//                        sys.Identify.CurAverage[1] * 0.95f)
-//                    {
-//                        sys.Identify.LsSum +=
-//                            sys.Identify.Rs *
-//                            (sys.Identify.WaitTim * 0.00005f) /
-//                            2.995732f;
-
-//                        sys.Identify.Count++;
-
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.Identify.Flag = 0;
-
-//                        if (sys.Identify.Count >= 100U)
-//                        {
-//                            sys.Identify.Flag = 2;
-//                        }
-//                    }
-//                    else if (sys.Identify.WaitTim >= 60000U)
-//                    {
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.Identify.Flag = 6;
-//                    }
-//                }
-//                break;
-
-//                /* 电感平均计算 */
-//                case 2:
-//                {
-//                    if (sys.Identify.Count >= 100U)
-//                    {
-//                        sys.Identify.Ls =
-//                            sys.Identify.LsSum / 100.0f;
-
-//                        sys.Identify.Ld = sys.Identify.Ls;
-//                        sys.Identify.Lq = sys.Identify.Ls;
-
-//                        sys.Identify.Flag = 0;
-//                        sys.Identify.WaitTim = 0;
-//                        sys.Identify.Count = 0;
-//                        sys.Identify.LsSum = 0.0f;
-
-//                        sys.Foc.Ud = 0.0f;
-
-//                        sys.EAngle.CalibFlag = 0;
-
-//                        sys.Identify.State =
-//                            ENCODER_ROTOR_ALIGN;
-//                    }
-//                    else
-//                    {
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.Identify.Flag = 6;
-//                    }
-//                }
-//                break;
-
-//                /* 识别失败 */
-//                case 6:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                }
-//                break;
-
-//                default:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                    sys.Identify.Flag = 6;
-//                }
-//                break;
-//            }
-//        }
-//        break;
-
-
-//        /* ================ 3. 编码器转子对齐 ================ */
-//        case ENCODER_ROTOR_ALIGN:
-//        {
-//            targetVoltage = sys.Identify.VoltageSet[1];
-
-//            sys.Foc.Uq = 0.0f;
-
-//            switch (sys.EAngle.CalibFlag)
-//            {
-//                /* 第一次定位：90°电角度 */
-//                case 0:
-//                {
-//                    sys.Foc.SinVal = 1.0f;
-//                    sys.Foc.CosVal = 0.0f;
-
-//                    if (targetVoltage <= 0.0f)
-//                    {
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.EAngle.CalibFlag = 4;
-//                        break;
-//                    }
-
-//                    /* 缓慢升压 */
-//                    if (sys.Foc.Ud < targetVoltage)
-//                    {
-//                        sys.Foc.Ud += 0.0001f;
-
-//                        if (sys.Foc.Ud > targetVoltage)
-//                        {
-//                            sys.Foc.Ud = targetVoltage;
-//                        }
-//                    }
-
-//                    if (sys.Foc.Ud >= targetVoltage)
-//                    {
-//                        sys.Foc.Ud = targetVoltage;
-//                        sys.Identify.WaitTim = 0;
-//                        sys.EAngle.CalibFlag = 1;
-//                    }
-//                }
-//                break;
-
-//                /* 第一次定位保持，等待转子稳定 */
-//                case 1:
-//                {
-//                    sys.Foc.SinVal = 1.0f;
-//                    sys.Foc.CosVal = 0.0f;
-//                    sys.Foc.Ud = targetVoltage;
-
-//                    if (sys.Identify.WaitTim < 4000U)
-//                    {
-//                        sys.Identify.WaitTim++;
-//                    }
-
-//                    if (sys.Identify.WaitTim >= 4000U)
-//                    {
-//                        /* 保存90°定位值 */
-//                        sys.EAngle.EncoderValChange =
-//                            (s32)sys.EAngle.EncoderVal;
-
-//                        sys.Identify.WaitTim = 0;
-//                        sys.EAngle.CalibFlag = 2;
-//                    }
-//                }
-//                break;
-
-//                /* 第二次定位：0°电角度 */
-//                case 2:
-//                {
-//                    sys.Foc.SinVal = 0.0f;
-//                    sys.Foc.CosVal = 1.0f;
-//                    sys.Foc.Ud = targetVoltage;
-
-//                    if (sys.Identify.WaitTim < 4000U)
-//                    {
-//                        sys.Identify.WaitTim++;
-//                    }
-
-//                    if (sys.Identify.WaitTim >= 4000U)
-//                    {
-//                        /* 计算两次定位差值 */
-//                        delta = (s32)sys.EAngle.EncoderVal
-//                              - sys.EAngle.EncoderValChange;
-
-//                        /* 编码器跨零处理 */
-//                        if (delta > (s32)PUL_MAX_HALF)
-//                        {
-//                            delta -= (s32)PUL_MAX;
-//                        }
-//                        else if (delta < -(s32)PUL_MAX_HALF)
-//                        {
-//                            delta += (s32)PUL_MAX;
-//                        }
-
-//                        if (delta > 0)
-//                        {
-//                            sys.EAngle.Dir = 1;
-
-//                            sys.EAngle.CalibOffset =
-//                                sys.EAngle.EncoderValMax
-//                                - sys.EAngle.EncoderVal;
-//                        }
-//                        else if (delta < 0)
-//                        {
-//                            sys.EAngle.Dir = 0;
-
-//                            sys.EAngle.CalibOffset =
-//                                sys.EAngle.EncoderVal;
-//                        }
-//                        else
-//                        {
-//                            /* 编码器无位移，校准失败 */
-//                            sys.Foc.Ud = 0.0f;
-//                            sys.EAngle.CalibFlag = 4;
-//                            break;
-//                        }
-
-//                        sys.EAngle.EncoderValChange = delta;
-
-//                        /* 对齐完成 */
-//                        sys.Foc.Ud = 0.0f;
-//                        sys.EAngle.CalibFlag = 3;
-//                        sys.Identify.EndFlag = 1;
-//                    }
-//                }
-//                break;
-
-//                /* 对齐成功 */
-//                case 3:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                    sys.Identify.EndFlag = 1;
-//                }
-//                break;
-
-//                /* 对齐失败 */
-//                case 4:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                    sys.Identify.EndFlag = 0;
-//                }
-//                break;
-
-//                default:
-//                {
-//                    sys.Foc.Ud = 0.0f;
-//                    sys.EAngle.CalibFlag = 4;
-//                }
-//                break;
-//            }
-//        }
-//        break;
-
-//        default:
-//        {
-//            sys.Foc.Ud = 0.0f;
-//            sys.Foc.Uq = 0.0f;
-//        }
-//        break;
-//    }
-
-//    /* ================ 统一FOC输出 ================ */
-
-//    sys.Foc.Ubus = sys.Sample.BusReal;
-
-//    IPark_Transform(&sys.Foc);
-
-//    Calculate_SVPWM(&sys.Foc);
-//}
+/* 后台执行电感最终计算并更新电流环 PI（主循环调用，不占用 20 kHz 中断） */
+void Motor_Identify_Task(void)
+{
+    float ls = 0.0f;
+
+    if (sys.Identify.Step != LS_CALC)
+    {
+        return;
+    }
+
+#if LS_IDENTIFY_METHOD
+    {
+        const float scale = 2.0f / (32768.0f * (float)LS_SAMPLE_TICKS);
+        float iSin = (float)sys.Identify.LsSinSum * scale;
+        float iCos = (float)sys.Identify.LsCosSum * scale;
+        float iAmp = sqrtf(iSin * iSin + iCos * iCos);
+        float zOhm;
+        float xl2;
+
+        sys.Identify.LsIamp_mA = iAmp;
+        if (iAmp < 10.0f)
+        {
+            Identify_Fail();
+            return;
+        }
+
+        zOhm = ((float)sys.Identify.LsUamp_mV * LS_ZOH_ATTEN) / iAmp;
+        xl2 = zOhm * zOhm - sys.Identify.Rs * sys.Identify.Rs;
+        if (xl2 <= 0.0f)
+        {
+            Identify_Fail();
+            return;
+        }
+
+        ls = sqrtf(xl2) / (Two_PI * LS_FREQ_HZ);
+    }
+#else
+    {
+        const float nPerPhase = (float)(LS_SQ_SAMPLE_TICKS / LS_SQ_PERIOD_TICKS);
+        float avg0   = (float)sys.Identify.LsSqSum[0] / nPerPhase;
+        float avg1   = (float)sys.Identify.LsSqSum[1] / nPerPhase;
+        float avg2   = (float)sys.Identify.LsSqSum[2] / nPerPhase;
+        float avg3   = (float)sys.Identify.LsSqSum[3] / nPerPhase;
+        float iStart = 0.5f * (avg1 - avg3);
+        float iEnd   = 0.5f * (avg2 - avg0);
+        float deltaI = iEnd - iStart;
+        float iInf;
+        float num;
+        float den;
+
+        sys.Identify.LsIamp_mA = deltaI;
+        if (deltaI < 10.0f || sys.Identify.Rs <= 0.0f)
+        {
+            Identify_Fail();
+            return;
+        }
+
+        iInf = (float)sys.Identify.LsUamp_mV / sys.Identify.Rs;
+        num  = iInf - iEnd;
+        den  = iInf - iStart;
+        if (num <= 0.0f || den <= 0.0f || num >= den)
+        {
+            Identify_Fail();
+            return;
+        }
+
+        ls = -(sys.Identify.Rs * CURRENT_TS) / logf(num / den);
+    }
+#endif
+
+    if (sys.Identify.Step != LS_CALC)
+    {
+        return;
+    }
+
+    sys.Identify.Ls = ls;
+    Motor_CurrentPid_Update(sys.Identify.Rs, ls);
+    sys.Identify.Step = RS_DONE;
+    sys.Identify.EndFlag = 1U;
+}
 
 

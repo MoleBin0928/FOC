@@ -45,6 +45,7 @@ typedef struct
         s32 Ialpha, Ibeta;
         s16 SinVal, CosVal;     /* Q15 */
         s32 Id, Iq, IdLPF, IqLPF;
+        s32 IdFilterQ15, IqFilterQ15; /* mA scaled by 32768 */
         s32 Ud, Uq;             /* mV */
         s32 Ualpha, Ubeta;
         s32 HalfCycle, HalfLimit;

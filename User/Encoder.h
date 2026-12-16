@@ -32,42 +32,8 @@ typedef struct
 } Encoder_Struct;
 
 
-typedef struct
-{
-    u8    InitFlag;           // 初始化标志
-
-    u16   RawAngleLast;       // 上次编码器原始值
-    s32   RawAngleChange;     // 编码器计数变化量
-
-    float MechanicalSpeed;    // 机械转速 RPM
-    float ElectricalSpeed;    // 电角转速 ERPM
-
-} Speed_Struct;
-
-typedef struct
-{
-    u8    InitFlag;             // PLL初始化标志
-
-    float Kp;                   // PLL比例系数
-    float Ki;                   // PLL积分系数
-    float Ts;                   // PLL采样周期（s）
-
-    float PosFbk;               // 实际机械位置（pu）
-    float PosEst;               // 估算机械位置（pu）
-    float PosErr;               // 位置跟踪误差（pu）
-
-    float SpeedEst;             // 估算机械速度（圈/s）
-
-    float MechanicalSpeed;      // 机械转速（RPM）
-    float ElectricalSpeed;      // 电角转速（eRPM）
-
-} Speed_PLL_Struct;
-
 void Encoder_Init(void);
 void Encoder_Read(Encoder_Struct *p);
-
-void Speed_Calculate(Encoder_Struct *p, Speed_Struct *s);
-void Speed_Calc_PLL(Encoder_Struct *p, Speed_PLL_Struct *s);
 void Electrical_Angle_Generator(void);
 void Encoder_Align(Encoder_Struct *p);
 

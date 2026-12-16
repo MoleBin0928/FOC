@@ -24,7 +24,7 @@ static void Motor_Mode_Run(void)
 
         case MOTOR_SPEED:
         {
-            // Speed_Closed_Loop();
+            Speed_Closed_Loop();
         }
         break;
 
@@ -45,6 +45,7 @@ static void Motor_Mode_Run(void)
 /* 清除控制状态，保留校准结果、PI参数和ADC实时反馈。 */
 static void Motor_ClearControl(void)
 {
+	  PID_Clear(&sys.Speed_Pid);
     PID_Clear(&sys.D_Pid);
     PID_Clear(&sys.Q_Pid);
     PID_Clear_Q15(&sys.D_Pid_Q15);
@@ -53,6 +54,7 @@ static void Motor_ClearControl(void)
     sys.Foc.Q15.Ialpha = sys.Foc.Q15.Ibeta = 0;
     sys.Foc.Q15.Id = sys.Foc.Q15.Iq = 0;
     sys.Foc.Q15.IdLPF = sys.Foc.Q15.IqLPF = 0;
+    sys.Foc.Q15.IdFilterQ15 = sys.Foc.Q15.IqFilterQ15 = 0;
     sys.Foc.Q15.Ud = sys.Foc.Q15.Uq = 0;
     sys.Foc.Q15.Ualpha = sys.Foc.Q15.Ubeta = 0;
     sys.Foc.Iu = sys.Foc.Iv = sys.Foc.Iw = 0.0f;
@@ -61,6 +63,10 @@ static void Motor_ClearControl(void)
     sys.Foc.IdLPF = sys.Foc.IqLPF = 0.0f;
     sys.Foc.Ud = sys.Foc.Uq = 0.0f;
     sys.Foc.Ualpha = sys.Foc.Ubeta = 0.0f;
+	  sys.Motor.SpeedCnt = 0U;
+    sys.Speed_PLL.InitFlag = 0U;
+    sys.Speed_PLL.MechanicalSpeed = 0.0f;
+    sys.Speed_PLL.ElectricalSpeed = 0.0f;
 }
 
 /* 电机系统运行 */
@@ -258,13 +264,25 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, sys.Foc.DutyCycleC);
     __HAL_ADC_ENABLE_IT(hadc, ADC_IT_JEOC);
 		
-	    /* 计算FOC执行耗时 */
-    sys.Motor.FocTicks = (u16)(TIM3->CNT - start);
-
-    /* 记录最大耗时 */
-    if (sys.Motor.FocTicks > sys.Motor.FocTicksMax)
+    /* 计算FOC执行耗时：FocTicks 取 16 拍（4 个速度周期）平均，FocTicksMax 保留单拍峰值 */
     {
-        sys.Motor.FocTicksMax = sys.Motor.FocTicks;
+        static u32 tickSum = 0U;
+        static u8  tickCnt = 0U;
+        u16 ticks = (u16)(TIM3->CNT - start);
+
+        if (ticks > sys.Motor.FocTicksMax)
+        {
+            sys.Motor.FocTicksMax = ticks;
+        }
+
+        tickSum += ticks;
+        tickCnt++;
+        if (tickCnt >= 16U)
+        {
+            sys.Motor.FocTicks = (u16)(tickSum >> 4);
+            tickSum = 0U;
+            tickCnt = 0U;
+        }
     }
 }
 

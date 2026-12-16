@@ -80,8 +80,8 @@ void Motor_param_Init(void)
     sys.Foc.DutyCycleB = PWM_CALIB_CCR;
     sys.Foc.DutyCycleC = PWM_CALIB_CCR;
 
-    sys.Speed_PLL.Kp = 400.0f;
-    sys.Speed_PLL.Ki = 40000.0f;
+    sys.Speed_PLL.Kp = 1000.0f;
+    sys.Speed_PLL.Ki = 250000.0f;
     sys.Speed_PLL.Ts = SPEED_TS;
 		
 		/* 编码器对齐参数 */
@@ -93,10 +93,18 @@ void Motor_param_Init(void)
 		
 		/* 电机状态机初始化 */
 		sys.Motor.State  = MOTOR_INIT;
-		sys.Motor.Mode   = MOTOR_CURRENT;
+		sys.Motor.Mode   = MOTOR_SPEED;
 		sys.Motor.Error  = MOTOR_ERR_NONE;
 		sys.Motor.Enable = 0U;
         sys.Motor.RsIdentify = 0U;
+
+    /* 电机本体参数初始化 */
+    sys.Motor.PolePairs = Pole_Pairs;
+    sys.Motor.Rs        = MOTOR_RS;
+    sys.Motor.Ls        = MOTOR_LS;
+    sys.Motor.Flux      = PSI_F;
+    Motor_Identify_Reset();
+
     /* 电流环PID参数初始化 */
 		
 		sys.Foc.IdLPFFactor = 0.1f;
@@ -105,17 +113,26 @@ void Motor_param_Init(void)
 		sys.Foc.IdLPF = 0.0f;
 		sys.Foc.IqLPF = 0.0f;
 		
-    sys.Q_Pid.Kp = CURRENT_KP;                  
-    sys.Q_Pid.Ki = CURRENT_KI;                 
     sys.Q_Pid.OutMax = 7;                   
     sys.Q_Pid.OutMin = -7;                  
 
-    sys.D_Pid.Kp = CURRENT_KP;
-    sys.D_Pid.Ki = CURRENT_KI;
     sys.D_Pid.OutMax = 7;
     sys.D_Pid.OutMin = -7;
 		
-			/* 清除PI运行状态 */
+		/* 速度环PID参数初始化（输入 RPM，输出 Iq 目标值 mA） */
+    sys.Speed_Pid.Kp     = 0.8f;    // 起步保守值：误差 500 RPM 输出 100 mA
+    sys.Speed_Pid.Ki     = 0.002f;  // 离散积分系数（已包含 SPEED_TS = 0.0002s）
+    sys.Speed_Pid.OutMax = 400.0f;  // 最大 q 轴电流限幅 400 mA（远低于 1 A 过流）
+    sys.Speed_Pid.OutMin = -400.0f;
+    sys.Speed_Ramp.Accel    = 2500.0f;
+		
+		sys.Speed_Ramp.Decel    = 3000.0f;
+		sys.Speed_Ramp.MaxSpeed = 1500.0f;
+		sys.Speed_Ramp.Ts       = SPEED_TS;
+		Speed_Ramp_Init(&sys.Speed_Ramp);
+
+		/* 清除PI运行状态 */
+		PID_Clear(&sys.Speed_Pid);
 		PID_Clear(&sys.D_Pid);
 		PID_Clear(&sys.Q_Pid);
 
@@ -130,20 +147,54 @@ void Motor_param_Init(void)
     sys.Foc.Q15.SinVal = 0;
     sys.Foc.Q15.CosVal = 32767;
     sys.Foc.Q15.IdLPF = sys.Foc.Q15.IqLPF = 0;
+    sys.Foc.Q15.IdFilterQ15 = sys.Foc.Q15.IqFilterQ15 = 0;
     sys.Foc.Q15.Ud = sys.Foc.Q15.Uq = 0;
-    sys.D_Pid_Q15.KpQ15 = sys.Q_Pid_Q15.KpQ15 = (s32)(CURRENT_KP * 32768.0f + 0.5f);
-    sys.D_Pid_Q15.KiQ15 = sys.Q_Pid_Q15.KiQ15 = (s32)(CURRENT_KI * 32768.0f + 0.5f);
     sys.D_Pid_Q15.OutMax = sys.Q_Pid_Q15.OutMax = 7000;
     sys.D_Pid_Q15.OutMin = sys.Q_Pid_Q15.OutMin = -7000;
+    Motor_CurrentPid_Update(sys.Motor.Rs, sys.Motor.Ls);
     PID_Clear_Q15(&sys.D_Pid_Q15);
     PID_Clear_Q15(&sys.Q_Pid_Q15);
 
+}
+
+/* 根据相电阻 Rs 和相电感 Ls 更新电机参数及电流环浮点/Q15 PI 增益 */
+void Motor_CurrentPid_Update(float rs, float ls)
+{
+    float kp;
+    float ki;
+    s32 kpQ15;
+    s32 kiQ15;
+
+    if (!(rs > 0.0f) || !(ls > 0.0f))
+    {
+        return;
+    }
+
+    sys.Motor.Rs = rs;
+    sys.Motor.Ls = ls;
+
+    kp = ls * CURRENT_WC;
+    ki = rs * CURRENT_WC * CURRENT_TS;
+
+    sys.D_Pid.Kp = kp;
+    sys.D_Pid.Ki = ki;
+    sys.Q_Pid.Kp = kp;
+    sys.Q_Pid.Ki = ki;
+
+    kpQ15 = (s32)(kp * 32768.0f + 0.5f);
+    kiQ15 = (s32)(ki * 32768.0f + 0.5f);
+    sys.D_Pid_Q15.KpQ15 = kpQ15;
+    sys.D_Pid_Q15.KiQ15 = kiQ15;
+    sys.Q_Pid_Q15.KpQ15 = kpQ15;
+    sys.Q_Pid_Q15.KiQ15 = kiQ15;
 }
 
 
 /* 电机后台任务 */
 void Motor_Task(void)
 {
+    Motor_Identify_Task();
+
     sys.Motor.FocCpuLoad =sys.Motor.FocTicks * FOC_LOAD_FACTOR;
 
     sys.Motor.FocCpuLoadMax =sys.Motor.FocTicksMax * FOC_LOAD_FACTOR;
