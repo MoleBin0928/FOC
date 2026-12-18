@@ -12,6 +12,7 @@
 #include "Sensoruse.h"
 #include "Motor_System.h"
 #include "motor_identify.h"
+#include "SMO.h"
 
 #define PI                      3.14159265358979323846f
 #define Two_PI                  (2.0f * PI)
@@ -46,15 +47,11 @@
 #define ENCODER_DEG_PER_COUNT   (360.0f / ENCODER_MAX)
 #define Encoder_Pu_Factor       (1.0f / 360.0f)
 
-/*速度参数*/
-#define SPEED_LPF_FACTOR        0.1f
-#define SPEED_FACTOR            (60.0f * SPEED_FREQ_HZ / ENCODER_MAX)  ////18.310546875  转换为rpm
-
 /* 电机参数 */
 #define Pole_Pairs              7
 #define PSI_F 									0.00257f // 磁链
-#define MOTOR_RS 								5.85f // 相电阻，Ω
-#define MOTOR_LS 								0.00085f // 相电感，H
+#define MOTOR_RS 								5.5f // 相电阻，Ω
+#define MOTOR_LS 								0.00062f // 相电感，H
 
 /* 电流环PI参数 */
 #define CURRENT_BW    300.0f                       // 电流环带宽 Hz
@@ -87,9 +84,6 @@
 /* #define OPEN_LOOP_FREQ    2.0f */
 #define OPEN_LOOP_FREQ      5.0f                 // 开环电频率 Hz
 
-/* TIM3 和中心对齐 TIM1 均为 72 MHz，PSC=0。 */
-#define FOC_TIME_FACTOR     (1.0f / 72.0f)
-#define FOC_LOAD_FACTOR     (100.0f / PWM_CYCLE)
 
 typedef struct {
 	   Motor_Struct		 Motor;
@@ -97,15 +91,19 @@ typedef struct {
 	   Current_Struct  Adc;
 	   FOC_STRUCT			 Foc;
 	   PID_STRUCT			 Speed_Pid;
+     SpeedGainSchedule Speed_Gains;
 	   PID_STRUCT			    Q_Pid;
 	   PID_STRUCT			    D_Pid;	   
      PID_Q15_STRUCT     D_Pid_Q15;
      PID_Q15_STRUCT     Q_Pid_Q15;
 	   PID_STRUCT			    POS_Pid;	
-	   Speed_PLL_Struct	     Speed_PLL;
+	   Speed_PLL_Struct	  Speed_PLL;
 	   Identify_Struct    Identify;
-	 Speed_Ramp_Struct    Speed_Ramp;    
-	
+	   Speed_Ramp_Struct  Speed_Ramp;    
+     SpeedComp 					Speed_Comp;
+     SMO_STRUCT 				Smo;
+	   PLL_STRUCT					Smo_PLL;
+	   Flux_Identify_Struct Flux_Identify;
 	} System;
 
 extern System sys;

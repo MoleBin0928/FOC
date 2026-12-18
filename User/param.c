@@ -27,7 +27,7 @@ void Motor_Init(void)
     {
         Error_Handler();
     }
-		
+
     /* 三相先以 1800 启动，再让三个预装载值在同一个更新事件生效。 */
     SET_BIT(htim1.Instance->CR1, TIM_CR1_UDIS);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, sys.Foc.DutyCycleA);
@@ -45,7 +45,7 @@ void Motor_Init(void)
         Error_Handler();
     }
 
-		
+
 }
 
 
@@ -70,7 +70,7 @@ void Motor_param_Init(void)
 
 		sys.D_Pid.Ref = 0.0f;
 	  sys.Q_Pid.Ref = 0.0f;
-	
+
     /* 正余弦初始化 */
     sys.Foc.SinVal = 0.0f;
     sys.Foc.CosVal = 1.0f;
@@ -80,23 +80,44 @@ void Motor_param_Init(void)
     sys.Foc.DutyCycleB = PWM_CALIB_CCR;
     sys.Foc.DutyCycleC = PWM_CALIB_CCR;
 
-    sys.Speed_PLL.Kp = 1000.0f;
-    sys.Speed_PLL.Ki = 250000.0f;
+    sys.Speed_PLL.Kp = 400.0f;
+    sys.Speed_PLL.Ki = 40000.0f;
     sys.Speed_PLL.Ts = SPEED_TS;
-		
+    sys.Motor.FocCpuLoad = 0U;
+    sys.Speed_PLL.Speedlpf = 0.0f;
+    sys.Speed_PLL.Speedlpf_factor = 1.0f; // 暂时直通，恢复编码器控制基线
+
+    /* 沿用原工程SMO与PLL参数，当前只与编码器对比 */
+    sys.Smo.Enable = 1U; // 回调内定点伴跑，控制仍用编码器
+    sys.Smo.Ts = CURRENT_TS;
+    sys.Smo.Gain = 14.0f;          // 运行时按母线电压/√3更新
+    sys.Smo.EabForeLPFFactor = 0.1f;
+    sys.Smo_PLL.Ts = CURRENT_TS;
+    sys.Smo_PLL.Kp = 1200.0f;
+    sys.Smo_PLL.Ki = 100.0f;       // 已包含采样周期
+    sys.Smo_PLL.WeForeLPFFactor = 0.01f;
+    sys.Smo_PLL.Dir = -1;          // 原工程正转为-1，反转为+1
+    sys.Smo_PLL.SpeedFactor = 60.0f / (Two_PI * Pole_Pairs);
+
+
 		/* 编码器对齐参数 */
 		sys.Encoder.AlignTime = 40000U; // 20 kHz，每点 2 s
 		sys.Encoder.AlignCnt = 0U;
 		sys.Encoder.AlignEndFlag = 0U;
 		sys.Encoder.RawOffest = 0U;
 		sys.Encoder.Enc_Dir = 1;
-		
+		sys.Encoder.PosInitFlag   = 0U;
+		sys.Encoder.TotalCount    = 0;
+		sys.Encoder.TotalAngleDeg = 0.0f;
+
 		/* 电机状态机初始化 */
 		sys.Motor.State  = MOTOR_INIT;
 		sys.Motor.Mode   = MOTOR_SPEED;
 		sys.Motor.Error  = MOTOR_ERR_NONE;
 		sys.Motor.Enable = 0U;
-        sys.Motor.RsIdentify = 0U;
+    sys.Motor.RsIdentify = 0U;
+		sys.Motor.PosCnt      = 0U;
+		sys.Motor.PosRefReady = 0U;
 
     /* 电机本体参数初始化 */
     sys.Motor.PolePairs = Pole_Pairs;
@@ -104,32 +125,44 @@ void Motor_param_Init(void)
     sys.Motor.Ls        = MOTOR_LS;
     sys.Motor.Flux      = PSI_F;
     Motor_Identify_Reset();
-
+    Flux_Identify_Reset();
     /* 电流环PID参数初始化 */
-		
+
 		sys.Foc.IdLPFFactor = 0.1f;
 		sys.Foc.IqLPFFactor = 0.1f;
 
 		sys.Foc.IdLPF = 0.0f;
 		sys.Foc.IqLPF = 0.0f;
-		
+
     sys.Q_Pid.OutMax = 7;                   
     sys.Q_Pid.OutMin = -7;                  
 
     sys.D_Pid.OutMax = 7;
     sys.D_Pid.OutMin = -7;
-		
+
 		/* 速度环PID参数初始化（输入 RPM，输出 Iq 目标值 mA） */
-    sys.Speed_Pid.Kp     = 0.8f;    // 起步保守值：误差 500 RPM 输出 100 mA
-    sys.Speed_Pid.Ki     = 0.002f;  // 离散积分系数（已包含 SPEED_TS = 0.0002s）
-    sys.Speed_Pid.OutMax = 400.0f;  // 最大 q 轴电流限幅 400 mA（远低于 1 A 过流）
-    sys.Speed_Pid.OutMin = -400.0f;
+    Speed_Gains_Init(&sys.Speed_Gains);
+    SpeedComp_Reset();
+    sys.Speed_Comp.Order = 12U;
+    sys.Speed_Comp.PhaseDeg = 0;
+    sys.Speed_Comp.Amp_mA = 2.0f;
+    sys.Speed_Pid.Kp = sys.Speed_Gains.KpHigh;
+    sys.Speed_Pid.Ki = sys.Speed_Gains.KiHigh;
+    sys.Speed_Pid.OutMax = 600.0f;  // q 轴电流指令上限 (mA)
+    sys.Speed_Pid.OutMin = -600.0f;
     sys.Speed_Ramp.Accel    = 2500.0f;
-		
+
 		sys.Speed_Ramp.Decel    = 3000.0f;
 		sys.Speed_Ramp.MaxSpeed = 1500.0f;
 		sys.Speed_Ramp.Ts       = SPEED_TS;
 		Speed_Ramp_Init(&sys.Speed_Ramp);
+
+		/* 位置环PID参数初始化（输入 °，输出目标转速 RPM） */
+		sys.POS_Pid.Kp     = 3.0f;
+		sys.POS_Pid.Ki     = 0.0f;
+		sys.POS_Pid.OutMax = 100.0f;
+		sys.POS_Pid.OutMin = -100.0f;
+		PID_Clear(&sys.POS_Pid);
 
 		/* 清除PI运行状态 */
 		PID_Clear(&sys.Speed_Pid);
@@ -172,6 +205,9 @@ void Motor_CurrentPid_Update(float rs, float ls)
 
     sys.Motor.Rs = rs;
     sys.Motor.Ls = ls;
+    sys.Smo.Rs = rs;
+    sys.Smo.Ld = ls;
+    SMO_UpdateGains();
 
     kp = ls * CURRENT_WC;
     ki = rs * CURRENT_WC * CURRENT_TS;
@@ -194,11 +230,13 @@ void Motor_CurrentPid_Update(float rs, float ls)
 void Motor_Task(void)
 {
     Motor_Identify_Task();
+    Flux_Identify_Task();
+    SMO_Task(); // 只换算显示单位，不计算观测器
 
-    sys.Motor.FocCpuLoad =sys.Motor.FocTicks * FOC_LOAD_FACTOR;
+    /* 非控制用途的电角转速在后台换算，减少 5 kHz 中断内浮点乘法 */
+    sys.Speed_PLL.ElectricalSpeed = sys.Speed_PLL.MechanicalSpeed * Pole_Pairs;
 
-    sys.Motor.FocCpuLoadMax =sys.Motor.FocTicksMax * FOC_LOAD_FACTOR;
+
 }
-
 
 

@@ -1,7 +1,7 @@
-"""Audit the Keil ARM disassembly of the steady current-control kernels.
+"""Audit the steady current-control call graph for software floating-point calls.
 
 Usage: python audit_arm.py path/to/fromelf-disassembly.txt
-Calibration and voltage-open-loop modes intentionally retain their float path.
+Fixed-point SMO/PLL run after PWM writes in the ADC callback and never feed the controller.
 """
 from pathlib import Path
 import re
@@ -11,10 +11,15 @@ text = Path(sys.argv[1]).read_text(errors="replace")
 parts = re.split(r"^    i\.([^\n]+)\n", text, flags=re.M)
 sections = dict(zip(parts[1::2], parts[2::2]))
 roots = [
-    "Current_Close_Loop", "Calculate_Phase_Current_mA", "Encoder_Read",
+    "SMO_Observe_Q15", "SMO_SaveVoltage_Q15",
+    "Current_Close_Loop",
+    "Clark_Transform_Q15", "Park_Transform_Q15", "PID_Control_Q15",
+    "IPark_Transform_Q15", "Calculate_SVPWM_Q15", "Calculate_Sin_Cos_Q15",
+    "Calculate_Phase_Current_mA", "Encoder_Read",
     "Motor_ClearControl",
 ]
 required = {
+    "SMO_Calculate_Q15", "PLL_Calculate_Q15",
     "Calculate_Sin_Cos_Q15", "Clark_Transform_Q15", "Park_Transform_Q15",
     "PID_Control_Q15", "IPark_Transform_Q15", "Calculate_SVPWM_Q15",
 }
@@ -33,5 +38,5 @@ while pending:
         if target in sections and target not in seen:
             pending.append(target)
 assert required <= seen, f"Unvisited current-control kernels: {required - seen}"
-print(f"PASS: {len(seen)} ARM functions reachable from current-control kernels have no software float calls.")
+print(f"PASS: {len(seen)} ARM functions reachable from current-control functions have no software float calls.")
 print(", ".join(sorted(seen)))

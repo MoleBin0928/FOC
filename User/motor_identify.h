@@ -42,10 +42,50 @@ typedef struct
     float Ls;            // 相电感 H
 } Identify_Struct;
 
+typedef enum
+{
+    FLUX_IDLE = 0,
+    FLUX_WAIT_RUN,       // 等待无故障的速度闭环
+    FLUX_WAIT_SPEED,     // 低速、斜坡未结束或跟踪误差过大
+    FLUX_WAIT_CURRENT,   // 电流偏离稳态
+    FLUX_VOLT_LIMIT,     // 电压裕量不足
+    FLUX_SETTLING,       // 连续稳态计时
+    FLUX_SAMPLING,
+    FLUX_DONE,
+    FLUX_INVALID         // 电机参数或估算结果异常
+} Flux_Identify_Status;
+
+typedef struct
+{
+    volatile u8 Enable;  // Watch 置 1 启动一次，完成后自动清零
+    volatile u8 EndFlag; // 完成后保持，下一轮启动时清零
+    Flux_Identify_Status Status;
+    u32 LastTick;        // 上次后台采样时间 ms
+    float WindowRPM;     // 窗口开始时的目标转速
+    float LastSpeedErrorRPM; // 斜坡结束后最近一次超差的给定减反馈，RPM
+    u32 SpeedRejects;        // 本轮因转速超差被拒绝的采样点数
+    float WindowIq;      // 窗口开始时的 q 轴电流 A
+
+    u16 WaitCnt;        // 等待稳定计数
+    u16 SampleCnt;      // 采样计数
+
+    float Ud, Uq;       // 施加限幅前的 dq 电压指令 V
+    float VoltageLimit; // 留出裕量后的辨识电压上限 V
+    float Iq;           // q轴电流 A
+    float Id;           // d轴电流 A
+    float Omega_e;      // 电角速度 rad/s
+
+    float Flux;         // 瞬时磁链 Wb
+    float FluxSum;      // 磁链累加值
+    float FluxAvg;      // 平均磁链 Wb
+
+} Flux_Identify_Struct;
 
 void Motor_Identify_Reset(void);
 void Motor_Identify(void);
 void Motor_Identify_Task(void);
+void Flux_Identify_Reset(void);
+void Flux_Identify_Task(void);
 
 #endif
 

@@ -4,10 +4,25 @@
 #include "math.h"
 
 
+/* TIM3以72 MHz自由计数，16拍平均，只保留一个总占用率。 */
+static inline void Motor_RecordCpuLoad(u16 start)
+{
+    static u32 sum;
+    static u8 count;
+    sum += (u16)(TIM3->CNT - start);
+    if (++count >= 16U)
+    {
+        sys.Motor.FocCpuLoad = (u16)((sum * 100U + 8U * PWM_CYCLE) / (16U * PWM_CYCLE));
+        sum = 0U;
+        count = 0U;
+    }
+}
+
 #if 1  /* 1 选择状态机，0 选择校准后自动运行的直接开环版 */
 /* 电机控制模式选择 */
 static void Motor_Mode_Run(void)
 {
+
     switch (sys.Motor.Mode)
     {
         case MOTOR_VOLTAGE_OPEN:
@@ -30,7 +45,7 @@ static void Motor_Mode_Run(void)
 
         case MOTOR_POSITION:
         {
-            // Position_Closed_Loop();
+            Position_Closed_Loop();
         }
         break;
 
@@ -45,7 +60,10 @@ static void Motor_Mode_Run(void)
 /* 清除控制状态，保留校准结果、PI参数和ADC实时反馈。 */
 static void Motor_ClearControl(void)
 {
-	  PID_Clear(&sys.Speed_Pid);
+
+    SpeedComp_Reset();
+    SMO_Stop();
+    PID_Clear(&sys.Speed_Pid);
     PID_Clear(&sys.D_Pid);
     PID_Clear(&sys.Q_Pid);
     PID_Clear_Q15(&sys.D_Pid_Q15);
@@ -66,7 +84,14 @@ static void Motor_ClearControl(void)
 	  sys.Motor.SpeedCnt = 0U;
     sys.Speed_PLL.InitFlag = 0U;
     sys.Speed_PLL.MechanicalSpeed = 0.0f;
+    sys.Speed_PLL.Speedlpf = 0.0f;
     sys.Speed_PLL.ElectricalSpeed = 0.0f;
+
+		PID_Clear(&sys.POS_Pid);
+		sys.Motor.PosCnt      = 0U;
+		sys.Motor.PosRefReady = 0U;
+		sys.Speed_Ramp.Target = 0.0f;
+		sys.Speed_Ramp.Out    = 0.0f;
 }
 
 /* 电机系统运行 */
@@ -247,53 +272,31 @@ void Motor_System_Run(void)
 /* ADC注入组转换完成中断回调 */
 void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
-
     u16 start;
-
 
     if (hadc->Instance != ADC1) return;
     start = (u16)TIM3->CNT;
+
     sys.Adc.IuRaw = ADC1->JDR1;
     sys.Adc.IvRaw = ADC2->JDR1;
 
     Encoder_Read(&sys.Encoder);
+
     Motor_System_Run();
 
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, sys.Foc.DutyCycleA);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, sys.Foc.DutyCycleB);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, sys.Foc.DutyCycleC);
-    __HAL_ADC_ENABLE_IT(hadc, ADC_IT_JEOC);
-		
-    /* 计算FOC执行耗时：FocTicks 取 16 拍（4 个速度周期）平均，FocTicksMax 保留单拍峰值 */
+    /* PWM已经写入。观测器只读本拍数据，不写FOC反馈或电流给定。 */
+    if (sys.Motor.State == MOTOR_RUN && sys.Motor.Mode != MOTOR_VOLTAGE_OPEN)
     {
-        static u32 tickSum = 0U;
-        static u8  tickCnt = 0U;
-        u16 ticks = (u16)(TIM3->CNT - start);
-
-        if (ticks > sys.Motor.FocTicksMax)
-        {
-            sys.Motor.FocTicksMax = ticks;
-        }
-
-        tickSum += ticks;
-        tickCnt++;
-        if (tickCnt >= 16U)
-        {
-            sys.Motor.FocTicks = (u16)(tickSum >> 4);
-            tickSum = 0U;
-            tickCnt = 0U;
-        }
+        SMO_Observe_Q15();
+        SMO_SaveVoltage_Q15();
     }
+    __HAL_ADC_ENABLE_IT(hadc, ADC_IT_JEOC);
+    Motor_RecordCpuLoad(start); // 总占用率包含SMO与PLL
+
 }
-
-
-
-
-
-
-
-
-
 
 
 #else
@@ -312,7 +315,9 @@ void Motor_System_Run(void)
 
 void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
+    u16 start;
     if (hadc->Instance != ADC1) return;
+    start = (u16)TIM3->CNT;
     sys.Adc.IuRaw = ADC1->JDR1;
     sys.Adc.IvRaw = ADC2->JDR1;
     Encoder_Read(&sys.Encoder);
@@ -321,7 +326,14 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, sys.Foc.DutyCycleA);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, sys.Foc.DutyCycleB);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, sys.Foc.DutyCycleC);
+    /* PWM已经写入。观测器只读本拍数据，不写FOC反馈或电流给定。 */
+    if (sys.Motor.State == MOTOR_RUN && sys.Motor.Mode != MOTOR_VOLTAGE_OPEN)
+    {
+        SMO_Observe_Q15();
+        SMO_SaveVoltage_Q15();
+    }
     __HAL_ADC_ENABLE_IT(hadc, ADC_IT_JEOC);
+    Motor_RecordCpuLoad(start); // 总占用率包含SMO与PLL
 }
 #endif
 

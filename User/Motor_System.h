@@ -43,19 +43,6 @@ typedef enum
 } Motor_Error;
 
 
-/* 同一拍的 TIM3 计数，开环后三项包含在 MotorTicks 中。 */
-typedef struct
-{
-    u16 PeriodTicks;
-    u16 EncoderTicks;
-    u16 MotorTicks;
-    u16 AngleTicks;
-    u16 IParkTicks;
-    u16 SvpwmTicks;
-    u32 LongPeriods;  // 回调入口间隔超过 1.5 个 PWM 周期的次数
-    u32 Overruns;     // 回调主体耗时达到或超过一个 PWM 周期的次数
-} FocProfile;
-
 /* 电机系统管理 */
 typedef struct
 {
@@ -68,19 +55,14 @@ typedef struct
 
     u16 SpeedCnt;            // 速度环分频计数
     u16 PosCnt;              // 位置环分频计数
+    u8  PosRefReady;         // 位置模式首次目标初始化标志
 
     u32 RunCnt;              // 调度总计数
-	/* FOC运行性能监测 */
-    volatile u16 FocTicks;     // 当前执行计数值
-    volatile u16 FocTicksMax;  // 最大执行计数值
-    float FocTime;             // 执行时间 us
-    float FocTimeMAX;          // 最大执行时间 us
-    float FocCpuLoad;          // CPU占用率 %
-    float FocCpuLoadMax;          // 最大CPU占用率 %
+    volatile u16 FocCpuLoad;  // 整次FOC回调16拍平均占用率（整数%）
 
-	float UqRef;             // 用户给定Q轴电压
-	float CurrentPeak;       // 三相电流绝对值最大值
-	float CurrentLimitGain;  // 电流限幅系数 0~1
+		float UqRef;             // 用户给定Q轴电压
+		float CurrentPeak;       // 三相电流绝对值最大值
+		float CurrentLimitGain;  // 电流限幅系数 0~1
     u8 RsIdentify;           // 电机识别请求标志
 
     /* 电机本体参数（初始化填入默认值，离线辨识完成后自动更新 Rs/Ls） */
@@ -89,7 +71,6 @@ typedef struct
     float Ls;                // 相电感 H
     float Flux;              // 永磁体磁链 Wb
 } Motor_Struct;
-
 
 
 void Motor_System_Init(void);

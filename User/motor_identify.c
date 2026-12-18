@@ -2,6 +2,14 @@
 #include "param.h"
 #include <math.h>
 
+#define FLUX_PERIOD_MS        2U      // 主循环调度，不在 ADC 中断内计算
+#define FLUX_SETTLE_TICKS     (200U / FLUX_PERIOD_MS)
+#define FLUX_MIN_TARGET_RPM   500.0f  // 仅限制给定，实测转速按跟踪误差判断
+#define FLUX_SPEED_ERR        10.0f
+#define FLUX_CURRENT_ERR_A    0.05f   // Id 偏差及窗口内 Iq 变化的初始阈值
+#define FLUX_VOLT_MARGIN      0.95f   // 在线性调制圆内再预留 5%
+#define FLUX_SAMPLE_TICKS     256U
+
 #define RS_I1_TARGET_MA       200     // 低电流点目标 200 mA
 #define RS_I2_TARGET_MA       400     // 高电流点目标 400 mA（兼做 d 轴吸附）
 #define RS_UD_MAX_MV          5000    // 最大允许电压 5 V（防开路）
@@ -66,6 +74,152 @@ void Motor_Identify_Reset(void)
     sys.Identify.Step       = RS_INIT;
 }
 
+void Flux_Identify_Reset(void)
+{
+    const Flux_Identify_Struct cleared = {0};
+    sys.Flux_Identify = cleared;
+}
+
+/* 失稳时仅丢弃当前窗口，保持辨识请求，等待条件恢复。 */
+static void Flux_RestartWindow(Flux_Identify_Status reason)
+{
+    Flux_Identify_Struct *f = &sys.Flux_Identify;
+    f->WaitCnt = 0U;
+    f->SampleCnt = 0U;
+    f->Flux = 0.0f;
+    f->FluxSum = 0.0f;
+    f->Status = reason;
+}
+
+static void Flux_Identify_Calculate(void)
+{
+    Flux_Identify_Struct *f = &sys.Flux_Identify;
+    float rpm, target, ramp, ref;
+    s32 ud, uq, id, iq;
+    u32 mask = __get_PRIMASK();
+
+    /* 只在复制中断共享数据时关中断，所有换算和判断均在临界区外。 */
+    __disable_irq();
+    if (sys.Motor.State != MOTOR_RUN || sys.Motor.Mode != MOTOR_SPEED ||
+        !sys.Motor.Enable || sys.Motor.Error != MOTOR_ERR_NONE)
+    {
+        __set_PRIMASK(mask);
+        Flux_RestartWindow(FLUX_WAIT_RUN);
+        return;
+    }
+    rpm = sys.Speed_PLL.MechanicalSpeed;
+    target = sys.Speed_Ramp.Target;
+    ramp = sys.Speed_Ramp.Out;
+    ref = sys.Speed_Pid.Ref;
+    ud = sys.Foc.Q15.Ud;
+    uq = sys.Foc.Q15.Uq;
+    id = sys.Foc.Q15.IdLPF;
+    iq = sys.Foc.Q15.IqLPF;
+    __set_PRIMASK(mask);
+
+    f->Ud = (float)ud * 0.001f;
+    f->Uq = (float)uq * 0.001f;
+    f->Id = (float)id * 0.001f;
+    f->Iq = (float)iq * 0.001f;
+    f->Omega_e = Two_PI * rpm * sys.Motor.PolePairs / 60.0f;
+    if (!sys.Motor.PolePairs || !(sys.Motor.Rs > 0.0f) || !(sys.Motor.Ls > 0.0f) ||
+        !(sys.Foc.Ubus > 0.0f) || sys.Foc.Q15.HalfCycle <= 0 ||
+        sys.Foc.Q15.HalfLimit <= 0 || sys.Foc.Q15.HalfLimit > sys.Foc.Q15.HalfCycle)
+    {
+        Flux_RestartWindow(FLUX_INVALID);
+        return;
+    }
+
+    /* 斜坡结束时 Out 精确等于目标。给定 500 RPM 时允许实测 490~510 RPM。 */
+    if (target != ramp || ramp != ref || !(fabsf(target) >= FLUX_MIN_TARGET_RPM) ||
+        (f->WaitCnt && target != f->WindowRPM))
+    {
+        Flux_RestartWindow(FLUX_WAIT_SPEED);
+        return;
+    }
+    if (!(fabsf(ref - rpm) <= FLUX_SPEED_ERR))
+    {
+        f->LastSpeedErrorRPM = ref - rpm;
+        ++f->SpeedRejects;
+        Flux_RestartWindow(FLUX_WAIT_SPEED);
+        return;
+    }
+
+    /* SVPWM 线性圆半径由实际 Q15 时间上限决定。比较平方避免开方。 */
+    f->VoltageLimit = sys.Foc.Ubus * INV_SQRT3 * FLUX_VOLT_MARGIN *
+                      (float)sys.Foc.Q15.HalfLimit / (float)sys.Foc.Q15.HalfCycle;
+    if (f->Ud * f->Ud + f->Uq * f->Uq >= f->VoltageLimit * f->VoltageLimit ||
+        ud >= sys.D_Pid_Q15.OutMax || ud <= sys.D_Pid_Q15.OutMin ||
+        uq >= sys.Q_Pid_Q15.OutMax || uq <= sys.Q_Pid_Q15.OutMin)
+    {
+        Flux_RestartWindow(FLUX_VOLT_LIMIT);
+        return;
+    }
+
+    if (fabsf(f->Id) > FLUX_CURRENT_ERR_A ||
+        (f->WaitCnt && fabsf(f->Iq - f->WindowIq) > FLUX_CURRENT_ERR_A))
+    {
+        Flux_RestartWindow(FLUX_WAIT_CURRENT);
+        return;
+    }
+    if (!f->WaitCnt)
+    {
+        f->WindowRPM = target;
+        f->WindowIq = f->Iq;
+    }
+    if (f->WaitCnt < FLUX_SETTLE_TICKS)
+    {
+        f->Status = FLUX_SETTLING;
+        ++f->WaitCnt;
+        return;
+    }
+
+    /* 稳态近似 Ld = Ls，反转保留 Uq、Iq 和电角速度的符号。 */
+    f->Flux = (f->Uq - sys.Motor.Rs * f->Iq) / f->Omega_e - sys.Motor.Ls * f->Id;
+    f->Status = FLUX_SAMPLING;
+    f->FluxSum += f->Flux;
+    if (++f->SampleCnt >= FLUX_SAMPLE_TICKS)
+    {
+        float avg = f->FluxSum / (float)f->SampleCnt;
+        if (!(avg > 0.0f) || !isfinite(avg))
+        {
+            Flux_RestartWindow(FLUX_INVALID);
+            f->Enable = 0U;
+            return;
+        }
+        f->FluxAvg = avg;  // 仅用于观察，不回写控制参数
+        f->Status = FLUX_DONE;
+        f->EndFlag = 1U;
+        f->Enable = 0U;
+    }
+}
+
+void Flux_Identify_Task(void)
+{
+    Flux_Identify_Struct *f = &sys.Flux_Identify;
+    u32 now, elapsed;
+    if (!f->Enable)
+    {
+        if (f->Status != FLUX_IDLE && f->Status != FLUX_DONE && f->Status != FLUX_INVALID)
+            Flux_Identify_Reset();
+        return;
+    }
+    now = HAL_GetTick();
+    if (f->Status == FLUX_IDLE || f->EndFlag)
+    {
+        Flux_Identify_Reset();
+        f->Enable = 1U;
+        f->Status = FLUX_WAIT_RUN;
+        f->LastTick = now;
+        return;
+    }
+    elapsed = now - f->LastTick; // 无符号差值允许毫秒计数回绕
+    if (elapsed < FLUX_PERIOD_MS) return;
+    f->LastTick = now;
+    if (elapsed >= 2U * FLUX_PERIOD_MS)
+        Flux_RestartWindow(FLUX_SETTLING); // 漏采后重新等待，不重复采同一帧
+    Flux_Identify_Calculate();
+}
 
 static void Identify_Fail(void)
 {
@@ -218,6 +372,8 @@ void Motor_Identify(void)
 			break;
 		}
 
+		
+		
 #if LS_IDENTIFY_METHOD
         /* 5. 在直流偏置 U2_mV 上叠加 2 kHz 正弦电压，等待稳态 */
         case LS_SETTLE:

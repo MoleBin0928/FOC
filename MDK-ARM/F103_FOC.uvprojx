@@ -689,6 +689,16 @@
               <FileType>5</FileType>
               <FilePath>..\User\speed.h</FilePath>
             </File>
+            <File>
+              <FileName>SMO.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\SMO.c</FilePath>
+            </File>
+            <File>
+              <FileName>SMO.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\User\SMO.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

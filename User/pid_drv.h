@@ -44,31 +44,34 @@ static inline void PID_Control(PID_STRUCT *p);
  */
 static inline void PID_Control(PID_STRUCT *p)
 {
-    p->Err = p->Ref - p->Fbk;                           // 计算当前误差
+    const float err = p->Ref - p->Fbk;                  // 计算当前误差
+    float integrate = p->Integrate;
+    float out = p->Out;
 
-    // 抗积分饱和：只有输出未饱和时才累加积分项
-    if (p->Out < p->OutMax && p->Out > p->OutMin)
+    p->Err = err;
+
+    // 抗积分饱和：只有输出未饱和且 Ki 非零时才累加积分项
+    if (p->Ki != 0.0f && out < p->OutMax && out > p->OutMin)
     {
-        p->Integrate = p->Integrate + p->Ki * p->Err;   // 积分累加（Ki已包含采样时间）
+        integrate += p->Ki * err;                       // 积分累加（Ki已包含采样时间）
+        p->Integrate = integrate;
     }
 
-    // 计算PID输出（比例+积分+微分）
-    p->Out = p->Kp * p->Err                            // 比例项
-             + p->Integrate;                              // 积分项
-            // + p->Kd * (p->Err - p->ErrLast);             // 微分项
+    // 计算PID输出（比例+积分）
+    out = p->Kp * err + integrate;
 
-    // 输出上限幅
-    if (p->Out >= p->OutMax)
+    // 输出限幅
+    if (out >= p->OutMax)
     {
-        p->Out = p->OutMax;
+        out = p->OutMax;
     }
-    // 输出下限幅
-    if (p->Out <= p->OutMin)
+    else if (out <= p->OutMin)
     {
-        p->Out = p->OutMin;
+        out = p->OutMin;
     }
 
-    p->ErrLast = p->Err;                                // 保存本次误差供下次微分使用
+    p->Out = out;
+    p->ErrLast = err;                                   // 保存本次误差供下次微分使用
 }
 
 /**
